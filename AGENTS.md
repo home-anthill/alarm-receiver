@@ -46,6 +46,8 @@ The MQTT processing path logs received, parsed, and successfully processed messa
 
 **HTTP server:** Rocket runs concurrently with the MQTT loop (port 8088 in debug, port 80 in release). Config lives in `Rocket.toml` (JSON body limit 8 KiB, `cli_colors = false` for plaintext logs). The `secret_key` in `Rocket.toml` is a placeholder — replace with a real key in production (`openssl rand -base64 32`).
 
+MQTT topic names use lowercase kebab-case. The `temperature-status` alarm maps explicitly to the registered and signed feature name `temperatureStatus`; topic spelling must not change the HMAC feature identity.
+
 ## Code Style
 
 - Rust 2024 edition

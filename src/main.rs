@@ -101,7 +101,11 @@ fn alarm_type_for_topic(
 
     let is_thermostat_mode_error = alarm_type == "thermostat-mode-error" && registered_feature_name == "mode";
 
-    if topic.family != "alarms" || (alarm_type != registered_feature_name && !is_thermostat_mode_error) {
+    let is_temperature_status = alarm_type == "temperature-status" && registered_feature_name == "temperatureStatus";
+
+    if topic.family != "alarms"
+        || (alarm_type != registered_feature_name && !is_thermostat_mode_error && !is_temperature_status)
+    {
         anyhow::bail!("MQTT topic is not valid for the registered feature");
     }
 
@@ -110,6 +114,12 @@ fn alarm_type_for_topic(
 
 fn validate_alarm_payload(alarm_type: &str, payload: &Value) -> Result<(), anyhow::Error> {
     let value = payload.get("value").and_then(Value::as_f64);
+    if alarm_type == "temperature-status" {
+        if !value.is_some_and(|v| v.fract() == 0.0 && (1.0..=5.0).contains(&v)) {
+            anyhow::bail!("status alarms require an integer from 1 to 5; zero is healthy telemetry only");
+        }
+        return Ok(());
+    }
     match alarm_type {
         "level" if value != Some(1.0) => anyhow::bail!("level alarm payload value must be 1"),
         "motion" if value != Some(1.0) => anyhow::bail!("motion alarm payload value must be 1"),
@@ -621,6 +631,34 @@ fn verify_mqtt_signature_rejects_stale_timestamp() {
         .expect_err("stale message must fail validation");
 
     assert_eq!(err.to_string(), "message timestamp is outside the allowed freshness window");
+}
+
+#[cfg(test)]
+#[test_log::test]
+fn temperature_status_alarm_is_bound_to_its_own_registered_feature_and_nonzero_code() {
+    let device = uuid::Uuid::new_v4();
+    let feature = uuid::Uuid::new_v4();
+    let topic =
+        alarm_receiver::models::topic::Topic::new(&format!("alarms/{device}/features/{feature}/temperature-status"))
+            .unwrap();
+    assert_eq!(alarm_type_for_topic(&topic, "temperatureStatus").unwrap().as_deref(), Some("temperature-status"));
+    assert!(alarm_type_for_topic(&topic, "temperature").is_err());
+    assert!(alarm_type_for_topic(&topic, "humidity").is_err());
+    for code in 1..=5 {
+        assert!(validate_alarm_payload("temperature-status", &serde_json::json!({"value": code})).is_ok());
+        assert!(validate_alarm_payload("temperature-status", &serde_json::json!({"value": code as f64})).is_ok());
+    }
+    for value in [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(6),
+        serde_json::json!(1.5),
+        serde_json::json!("2"),
+        serde_json::json!(true),
+        serde_json::json!(null),
+    ] {
+        assert!(validate_alarm_payload("temperature-status", &serde_json::json!({"value": value})).is_err());
+    }
 }
 
 #[cfg(test)]

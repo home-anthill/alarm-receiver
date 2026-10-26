@@ -99,4 +99,14 @@ mod tests {
         assert!(Topic::new("alarms/device/features/feature/-motion").is_err());
         assert!(Topic::new("other/device/features/feature").is_err());
     }
+    #[test_log::test]
+    fn temperature_status_topic_uses_kebab_case() {
+        let value = "alarms/device/features/feature/temperature-status";
+        let topic = Topic::new(value).unwrap();
+        assert_eq!(topic.alarm_type.as_deref(), Some("temperature-status"));
+        assert_eq!(topic.to_string(), value);
+        assert!(Topic::new("alarms/device/features/feature/temperatureStatus").is_err());
+        assert!(Topic::new("alarms/device/features/feature/TemperatureStatus").is_err());
+        assert!(Topic::new("alarms/device/features/feature/humidityStatus").is_err());
+    }
 }
