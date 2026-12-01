@@ -220,7 +220,7 @@ fn sign_notification(api_token: &str, feature_name: &str, notification: &mut Not
 
 #[rocket::main]
 #[allow(clippy::result_large_err)]
-async fn main() -> Result<(), rocket::Error> {
+async fn main() -> anyhow::Result<()> {
     // 1. Init logger and env
     let (env, app_env): (Env, AppEnv) = init();
 
@@ -256,7 +256,7 @@ async fn main() -> Result<(), rocket::Error> {
     mqtt_client.subscribe(TOPICS).await.expect("failed to subscribe to MQTT topics");
 
     // 4. Spawn the MQTT event loop as a background task
-    let mqtt_handle = tokio::task::spawn(async move {
+    let mut mqtt_handle = tokio::task::spawn(async move {
         info!(target: "app", "Waiting for incoming MQTT messages");
         while let Some(msg_opt) = mqtt_client.get_next_message().await {
             let _ = process_mqtt_message(
@@ -278,7 +278,7 @@ async fn main() -> Result<(), rocket::Error> {
 
     // 5. Launch Rocket for the health endpoint
     info!(target: "app", "Starting Rocket...");
-    let _rocket = rocket::build()
+    let rocket = rocket::build()
         .mount("/", routes![app_routes::api::keep_alive])
         .register(
             "/",
@@ -289,9 +289,20 @@ async fn main() -> Result<(), rocket::Error> {
                 app_catchers::service_unavailable,
             ],
         )
-        .launch()
-        .await?;
+        .launch();
 
+    // select! waits for either Rocket or the MQTT worker to
+    // finish and runs the corresponding branch
+    // this is useful because the service exits if its MQTT worker stops,
+    // so Kubernetes can restart it instead of continuing to see a healthy HTTP endpoint
+    // while MQTT processing has stopped.
+    tokio::select! {
+        result = rocket => { result?; }
+        result = &mut mqtt_handle => {
+            result?;
+            anyhow::bail!("MQTT: receive stream ended unexpectedly");
+        }
+    }
     mqtt_handle.abort();
     Ok(())
 }
@@ -367,13 +378,29 @@ async fn process_mqtt_message(
         );
         Ok(())
     } else {
-        // msg_opt="None" means we were disconnected. Try to reconnect...
-        warn!(target: "app", "process_mqtt_message - Lost connection. Attempting reconnect in 5 seconds...");
-        while let Err(err) = mqtt_client.reconnect().await {
-            error!(target: "app", "process_mqtt_message - Error reconnecting: {:?}, retrying in 5 seconds...", err);
+        // msg_opt="None" means we were disconnected.
+        // Keeps retrying until the client is connected and subscribed to all required topics
+        warn!(target: "app", "process_mqtt_message - MQTT disconnected, restoring connection and subscriptions");
+        loop {
+            // Each attempt has a 30-second limit shared by reconnecting and subscribing
+            let result = tokio::time::timeout(Duration::from_secs(30), async {
+                if !mqtt_client.is_connected() {
+                    mqtt_client.reconnect().await?;
+                }
+                // Uses a clean MQTT session, so it needs to restore its subscriptions after reconnecting
+                mqtt_client.subscribe(TOPICS).await
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {
+                    info!(target: "app", "MQTT connection and subscriptions restored");
+                    return Ok(());
+                }
+                failure => error!(target: "app", "MQTT recovery failed: {failure:?}, retrying in 5 seconds"),
+            }
+            // in case of errors it waits 5 seconds
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
-        Ok(())
     }
 }
 

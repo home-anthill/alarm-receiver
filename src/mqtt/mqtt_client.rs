@@ -30,6 +30,10 @@ impl MqttClient {
         info!(target: "app", "connect - MQTT Connection succeeded");
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.client.is_connected()
+    }
+
     pub async fn reconnect(&self) -> paho_mqtt::Result<ServerResponse> {
         info!(target: "app", "reconnect - Reconnecting to the MQTT server...");
         self.client.reconnect().await
@@ -42,7 +46,16 @@ impl MqttClient {
         let qos = vec![0; topics.len()];
         // We subscribe to the topic(s) we want here.
         match self.client.subscribe_many(&topics, &qos).await {
-            Ok(_) => {
+            Ok(response) => {
+                // 1. subscribe_many_response() returns Some(codes), meaning the response contains subscription result codes.
+                // 2. codes.len() == topics.len() confirms there is one result per requested topic.
+                // 3. codes.iter().all(...) confirms every result is 0, 1, or 2. These are the MQTT success codes for granted QoS levels 0, 1, and 2.
+                if !response
+                    .subscribe_many_response()
+                    .is_some_and(|codes| codes.len() == topics.len() && codes.iter().all(|code| (0..=2).contains(code)))
+                {
+                    return Err(paho_mqtt::Error::General("MQTT broker did not grant all subscriptions"));
+                }
                 info!(target: "app", "subscribe - Subscription to the topics completed");
                 Ok(())
             }
@@ -53,8 +66,16 @@ impl MqttClient {
         }
     }
 
+    // 5s is the fallback interval for checking the connection, not a delay before processing messages.
+    // If a message or disconnect notification arrives, the function returns immediately
     pub async fn get_next_message(&mut self) -> Option<Option<Message>> {
-        self.message_stream.next().await
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), self.message_stream.next()).await {
+                Ok(message) => return message,
+                Err(_) if !self.is_connected() => return Some(None),
+                Err(_) => {}
+            }
+        }
     }
 
     pub async fn disconnect(&mut self) -> paho_mqtt::Result<ServerResponse> {

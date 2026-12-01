@@ -10,6 +10,7 @@
 - Subscribed to `alarms/+/features/+/+` and added strict parsing for generic alarm topics.
 - Added signed `motion` and `thermostat-mode-error` alarm validation, using the registered MongoDB feature name in the canonical HMAC payload.
 - Stored pending generic alarm events in Redis DB 3 with a 24-hour TTL and a sorted pending index.
+- Restore MQTT subscriptions after reconnect and exit if the MQTT receive worker stops.
 
 ### Bug fixes
 
