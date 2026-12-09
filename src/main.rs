@@ -104,7 +104,10 @@ fn alarm_type_for_topic(
     let is_temperature_status = alarm_type == "temperature-status" && registered_feature_name == "temperatureStatus";
 
     if topic.family != "alarms"
-        || (alarm_type != registered_feature_name && !is_thermostat_mode_error && !is_temperature_status)
+        || (alarm_type != registered_feature_name
+            && alarm_type != "text"
+            && !is_thermostat_mode_error
+            && !is_temperature_status)
     {
         anyhow::bail!("MQTT topic is not valid for the registered feature");
     }
@@ -113,6 +116,24 @@ fn alarm_type_for_topic(
 }
 
 fn validate_alarm_payload(alarm_type: &str, payload: &Value) -> Result<(), anyhow::Error> {
+    if alarm_type == "text" {
+        let lines = payload
+            .get("lines")
+            .and_then(Value::as_array)
+            .filter(|lines| !lines.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("text alarm payload requires a non-empty lines array"))?;
+        for line in lines {
+            let text = line.as_str().ok_or_else(|| anyhow::anyhow!("text alarm lines must be strings"))?;
+            if text.bytes().any(|byte| byte < b' ' && byte != b'\t') {
+                anyhow::bail!("text alarm lines contain an invalid control character");
+            }
+        }
+        if payload.get("value").is_some_and(|value| !value.is_number()) {
+            anyhow::bail!("text alarm payload value must be numeric when present");
+        }
+        return Ok(());
+    }
+
     let value = payload.get("value").and_then(Value::as_f64);
     if alarm_type == "temperature-status" {
         if !value.is_some_and(|v| v.fract() == 0.0 && (1.0..=7.0).contains(&v)) {
@@ -496,6 +517,40 @@ fn alarm_topic_must_match_registered_feature() {
     assert!(alarm_type_for_topic(&level, "motion").is_err());
     assert_eq!(alarm_type_for_topic(&thermostat, "mode").unwrap().as_deref(), Some("thermostat-mode-error"));
     assert!(alarm_type_for_topic(&thermostat, "temperature").is_err());
+}
+
+#[cfg(test)]
+#[test_log::test]
+fn text_alarm_uses_registered_feature_for_signature() {
+    let mut notification = valid_signed_notification();
+    notification.payload = serde_json::json!({"lines": ["Protocol: LG", "", "+9000 -4500"]});
+    let topic = alarm_receiver::models::topic::Topic::new(&format!(
+        "alarms/{}/features/{}/text",
+        notification.device_uuid, notification.feature_uuid
+    ))
+    .unwrap();
+
+    assert_eq!(alarm_type_for_topic(&topic, "irCapture").unwrap().as_deref(), Some("text"));
+    let signed_payload = build_signed_mqtt_payload(&notification, "irCapture").unwrap();
+    assert!(signed_payload.ends_with("\n{\"lines\":[\"Protocol: LG\",\"\",\"+9000 -4500\"]}"));
+    validate_alarm_payload("text", &notification.payload).unwrap();
+}
+
+#[cfg(test)]
+#[test_log::test]
+fn text_alarm_rejects_malformed_lines() {
+    for payload in [
+        serde_json::json!({}),
+        serde_json::json!({"lines": "one line"}),
+        serde_json::json!({"lines": []}),
+        serde_json::json!({"lines": ["valid", 42]}),
+        serde_json::json!({"lines": ["first\nsecond"]}),
+        serde_json::json!({"lines": ["first\rsecond"]}),
+        serde_json::json!({"lines": ["valid"], "value": "text"}),
+    ] {
+        assert!(validate_alarm_payload("text", &payload).is_err(), "{payload}");
+    }
+    validate_alarm_payload("text", &serde_json::json!({"lines": ["a\tb"], "value": 1})).unwrap();
 }
 
 #[cfg(test)]
