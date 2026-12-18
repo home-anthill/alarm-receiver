@@ -136,8 +136,8 @@ fn validate_alarm_payload(alarm_type: &str, payload: &Value) -> Result<(), anyho
 
     let value = payload.get("value").and_then(Value::as_f64);
     if alarm_type == "temperature-status" {
-        if !value.is_some_and(|v| v.fract() == 0.0 && (1.0..=7.0).contains(&v)) {
-            anyhow::bail!("status alarms require an integer from 1 to 7; zero is healthy telemetry only");
+        if !value.is_some_and(|v| v.fract() == 0.0 && (0.0..=7.0).contains(&v)) {
+            anyhow::bail!("status alarms require an integer from 0 to 7");
         }
         return Ok(());
     }
@@ -717,7 +717,7 @@ fn verify_mqtt_signature_rejects_stale_timestamp() {
 
 #[cfg(test)]
 #[test_log::test]
-fn temperature_status_alarm_is_bound_to_its_own_registered_feature_and_nonzero_code() {
+fn temperature_status_alarm_is_bound_to_its_own_registered_feature_and_valid_code() {
     let device = uuid::Uuid::new_v4();
     let feature = uuid::Uuid::new_v4();
     let topic =
@@ -726,12 +726,11 @@ fn temperature_status_alarm_is_bound_to_its_own_registered_feature_and_nonzero_c
     assert_eq!(alarm_type_for_topic(&topic, "temperatureStatus").unwrap().as_deref(), Some("temperature-status"));
     assert!(alarm_type_for_topic(&topic, "temperature").is_err());
     assert!(alarm_type_for_topic(&topic, "humidity").is_err());
-    for code in 1..=7 {
+    for code in 0..=7 {
         assert!(validate_alarm_payload("temperature-status", &serde_json::json!({"value": code})).is_ok());
         assert!(validate_alarm_payload("temperature-status", &serde_json::json!({"value": code as f64})).is_ok());
     }
     for value in [
-        serde_json::json!(0),
         serde_json::json!(-1),
         serde_json::json!(8),
         serde_json::json!(1.5),
